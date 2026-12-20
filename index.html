@@ -42,6 +42,13 @@ h1{font-size:26px;margin:8px 0 14px}h3{margin:26px 0 10px;font-size:16px}
 .names li{background:#eef5f0;border-radius:99px;padding:2px 10px;font-size:13px}
 .login{text-align:center;margin-top:90px}
 .login p{color:var(--mu);margin:8px 0 24px}
+.login .or{font-size:13px;margin:28px 0 12px}
+#tip{position:fixed;display:none;z-index:9;max-width:300px;padding:8px 10px;border-radius:8px;background:#1a2220;color:#fff;font-size:13px;line-height:1.5;pointer-events:none}
+#tip .ok{color:#8ff0b3}#tip .no{color:#ffb4bd}
+.names{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 0}
+.chip{border:1px solid var(--bd);background:#fff;color:var(--tx);border-radius:99px;padding:3px 12px;font:inherit;font-size:13px;cursor:pointer}
+.chip.on{background:var(--g);border-color:var(--g);color:#fff}
+.chip:focus-visible{outline:3px solid var(--gl);outline-offset:2px}
 </style>
 </head>
 <body>
@@ -80,9 +87,24 @@ function route() {
   m ? viewMeeting(m) : viewCreate();
 }
 
+const CAL = 'https://www.googleapis.com/auth/calendar.freebusy';
+const toGoogle = () => { sessionStorage.setItem('lp_cal', '1'); return sb.auth.signInWithOAuth({ provider: 'google', options: { scopes: CAL, redirectTo: location.href } }); };
+
 function viewLogin(m) {
-  app.innerHTML = `${head()}<main class="wrap login"><h1>${m ? '모임에 참여하려면 로그인하세요' : '한 번 입력하고, 모든 모임에서 쓰세요'}</h1><p>구글 계정으로 로그인합니다.</p><button class="btn" id="gl">구글로 로그인</button></main>`;
-  $('#gl').onclick = () => sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.href } });
+  app.innerHTML = `${head()}<main class="wrap login"><h1>${m ? '모임에 참여하세요' : '한 번 입력하고, 모든 모임에서 쓰세요'}</h1>
+    <button class="btn" id="gl">구글로 로그인 (캘린더 자동 연동)</button>
+    <p class="mu">캘린더에 일정이 없는 시간을 자동으로 칠해 줘요. 일정 제목이나 내용은 읽지 않고, 바쁜지 여부만 확인해요.</p>
+    <p class="or">또는 닉네임으로 입장</p>
+    <div class="row" style="justify-content:center"><input class="in" id="an" placeholder="닉네임" maxlength="20" style="max-width:220px" aria-label="닉네임"><button class="btn line" id="ab">입장</button></div>
+    <p class="mu">같은 닉네임으로 다시 들어오면 저장한 시간을 이어서 수정할 수 있어요. 다른 사람과 겹치지 않는 닉네임을 쓰세요.</p></main>`;
+  $('#gl').onclick = () => sb.auth.signInWithOAuth({ provider: 'google', options: { scopes: CAL, redirectTo: location.href } });
+  $('#ab').onclick = async () => {
+    const name = $('#an').value.trim();
+    if (!name) return alert('닉네임을 입력하세요.');
+    const { error } = await sb.auth.signInAnonymously({ options: { data: { name } } });
+    if (error) alert('입장하지 못했어요: ' + error.message);
+  };
+  $('#an').onkeydown = e => { if (e.key === 'Enter') $('#ab').click(); };
 }
 
 function viewCreate() {
@@ -125,9 +147,10 @@ async function viewMeeting(id) {
   const { data: mt, error } = await sb.from('meetings').select('*').eq('id', id).maybeSingle();
   if (error || !mt) { app.innerHTML = head() + `<main class="wrap"><p>모임을 찾을 수 없어요. <a href="${location.pathname}">새 모임 만들기</a></p></main>`; return; }
 
+  const isG = !user.is_anonymous, myKey = isG ? 'g:' + user.id : 'n:' + uname();
   const slots = [];
   for (let h = mt.start_hour; h < mt.end_hour; h++) slots.push(`${pad(h)}:00`, `${pad(h)}:30`);
-  let all = [], mine = new Set(), joined = false, onlyAll = false, dragging = false, mode = true, firstLoad = true;
+  let all = [], mine = new Set(), joined = false, hadSaved = false, firstLoad = true, picked = new Set(), dragging = false, mode = true;
 
   const grid = cls => {
     let h = `<div class="g ${cls}" style="grid-template-columns:44px repeat(${mt.dates.length},minmax(34px,1fr))"><div></div>`;
@@ -142,6 +165,7 @@ async function viewMeeting(id) {
   app.innerHTML = `${head()}<main class="wrap"><h1>${esc(mt.title)}</h1>
     <div class="bar">
       <button class="btn line" id="cp">링크 복사</button>
+      ${isG ? '<button class="btn line" id="cal">구글 캘린더에서 불러오기</button>' : ''}
       <button class="btn line" id="tload">내 기본 시간 불러오기</button>
       <button class="btn line" id="tsave">내 기본 시간으로 저장</button>
       <button class="btn line" id="oa">모두 되는 시간만 보기</button>
@@ -149,43 +173,64 @@ async function viewMeeting(id) {
     </div>
     <div class="cols">
       <div><h3>내가 되는 시간 <span class="mu">(드래그해서 칠하세요)</span></h3>${grid('left')}</div>
-      <div><h3>모임 전체 시간표</h3>${grid('right')}<p class="mu" id="sum"></p><ul class="names" id="names"></ul></div>
+      <div><h3>모임 전체 시간표</h3>${grid('right')}
+        <p class="mu" id="sum"></p>
+        <p class="mu">아래 이름을 눌러 고른 사람들이 <b>모두</b> 되는 시간만 볼 수 있어요. <button class="lnk" id="clr">선택 해제</button></p>
+        <div class="names" id="names"></div></div>
     </div></main>`;
 
   const sync = () => {
-    all = all.filter(r => r.user_id !== user.id);
-    if (joined || mine.size) all.push({ user_id: user.id, user_name: uname(), slots: [...mine] });
+    all = all.filter(r => r.key !== myKey);
+    if (joined || mine.size) all.push({ key: myKey, name: uname(), slots: [...mine] });
   };
 
   const paint = () => {
     document.querySelectorAll('.left .c').forEach(c => c.classList.toggle('on', mine.has(c.dataset.k)));
-    const cnt = {}, who = {};
-    all.forEach(r => (r.slots || []).forEach(k => { cnt[k] = (cnt[k] || 0) + 1; (who[k] = who[k] || []).push(r.user_name); }));
-    const total = all.length;
-    let full = 0;
+    [...picked].forEach(k => { if (!all.some(r => r.key === k)) picked.delete(k); });
+    const total = all.length, S = new Map(all.map(r => [r.key, new Set(r.slots || [])]));
+    const sel = all.filter(r => picked.has(r.key));
+    let hit = 0;
     document.querySelectorAll('.right .c').forEach(c => {
-      const n = cnt[c.dataset.k] || 0;
-      const show = n > 0 && (!onlyAll || n === total);
-      if (n === total && n > 0) full++;
-      c.style.background = show ? `rgba(10,156,71,${total ? 0.18 + 0.82 * n / total : 0})` : '';
-      c.title = n ? `${n}/${total}명: ${who[c.dataset.k].join(', ')}` : '';
+      const k = c.dataset.k;
+      let n = 0; all.forEach(r => { if (S.get(r.key).has(k)) n++; });
+      const show = n > 0 && sel.every(r => S.get(r.key).has(k));
+      if (show && (picked.size || n === total)) hit++;
+      c.style.background = show ? `rgba(10,156,71,${picked.size ? 0.35 + 0.65 * n / total : 0.18 + 0.82 * n / total})` : '';
     });
-    $('#sum').textContent = total ? `참여 ${total}명 · 모두 되는 시간 ${full}칸 (30분 단위)` : '아직 아무도 시간을 칠하지 않았어요.';
-    $('#names').innerHTML = all.map(r => `<li>${esc(r.user_name)}</li>`).join('');
+    $('#sum').textContent = !total ? '아직 아무도 시간을 칠하지 않았어요.'
+      : picked.size ? `선택한 ${picked.size}명이 모두 되는 시간 ${hit}칸 (30분 단위)` : `참여 ${total}명 · 전원이 되는 시간 ${hit}칸 (30분 단위)`;
+    $('#oa').classList.toggle('on', total > 0 && picked.size === total);
+    $('#names').innerHTML = all.map(r => `<button class="chip${picked.has(r.key) ? ' on' : ''}" data-k="${esc(r.key)}" aria-pressed="${picked.has(r.key)}">${esc(r.name)}${r.key === myKey ? ' (나)' : ''}</button>`).join('');
   };
 
   const save = async () => {
-    const { error } = await sb.from('responses').upsert({ meeting_id: id, user_id: user.id, user_name: uname(), slots: [...mine] });
+    const { error } = isG
+      ? await sb.from('responses').upsert({ meeting_id: id, user_id: user.id, user_name: uname(), slots: [...mine] })
+      : await sb.from('nick_responses').upsert({ meeting_id: id, nick: uname(), slots: [...mine], updated_at: new Date().toISOString() });
     $('#st').textContent = error ? '저장 실패: ' + error.message : '저장됨 ✓';
   };
 
   const load = async () => {
-    const { data } = await sb.from('responses').select('*').eq('meeting_id', id);
-    all = data || [];
-    const me = all.find(r => r.user_id === user.id);
-    if (firstLoad) { if (me) { mine = new Set(me.slots); joined = true; } firstLoad = false; }
+    const [a, b] = await Promise.all([
+      sb.from('responses').select('user_id,user_name,slots').eq('meeting_id', id),
+      sb.from('nick_responses').select('nick,slots').eq('meeting_id', id)
+    ]);
+    all = [
+      ...(a.data || []).map(r => ({ key: 'g:' + r.user_id, name: r.user_name, slots: r.slots })),
+      ...(b.data || []).map(r => ({ key: 'n:' + r.nick, name: r.nick, slots: r.slots }))
+    ];
+    if (firstLoad) {
+      const me = all.find(r => r.key === myKey);
+      if (me) { mine = new Set(me.slots); joined = true; hadSaved = true; }
+      firstLoad = false;
+    }
     sync(); paint();
   };
+
+  const getT = async () => (await (isG
+    ? sb.from('weekly_templates').select('slots').eq('user_id', user.id)
+    : sb.from('nick_templates').select('slots').eq('nick', uname())).maybeSingle()).data;
+  const putT = t => isG ? sb.from('weekly_templates').upsert({ user_id: user.id, slots: t }) : sb.from('nick_templates').upsert({ nick: uname(), slots: t });
 
   const L = $('.g.left');
   const cellAt = e => { const t = document.elementFromPoint(e.clientX, e.clientY); return t && t.closest('.left .c'); };
@@ -195,14 +240,16 @@ async function viewMeeting(id) {
   window.addEventListener('pointerup', () => { if (dragging) { dragging = false; save(); } });
 
   $('#cp').onclick = async () => { await navigator.clipboard.writeText(location.href); $('#st').textContent = '링크를 복사했어요'; };
-  $('#oa').onclick = e => { onlyAll = !onlyAll; e.target.classList.toggle('on', onlyAll); paint(); };
+  $('#names').onclick = e => { const b = e.target.closest('.chip'); if (!b) return; const k = b.dataset.k; picked.has(k) ? picked.delete(k) : picked.add(k); paint(); };
+  $('#oa').onclick = () => { picked = picked.size === all.length ? new Set() : new Set(all.map(r => r.key)); paint(); };
+  $('#clr').onclick = () => { picked = new Set(); paint(); };
   $('#tsave').onclick = async () => {
     const t = [...new Set([...mine].map(k => { const [d, s] = k.split('T'); return new Date(d + 'T00:00').getDay() + '-' + s; }))];
-    const { error } = await sb.from('weekly_templates').upsert({ user_id: user.id, slots: t });
+    const { error } = await putT(t);
     $('#st').textContent = error ? '저장 실패: ' + error.message : '기본 시간을 저장했어요 ✓';
   };
   $('#tload').onclick = async () => {
-    const { data } = await sb.from('weekly_templates').select('slots').eq('user_id', user.id).maybeSingle();
+    const data = await getT();
     if (!data) return alert('저장된 기본 시간이 없어요. 시간을 칠한 뒤 "내 기본 시간으로 저장"을 먼저 눌러주세요.');
     const T = new Set(data.slots);
     mine = new Set();
@@ -210,7 +257,62 @@ async function viewMeeting(id) {
     joined = true; sync(); paint(); save();
   };
 
+  document.getElementById('tip')?.remove();
+  const tip = document.createElement('div'); tip.id = 'tip'; document.body.appendChild(tip);
+  const R = $('.g.right');
+  const showTip = e => {
+    const c = e.target.closest('.right .c');
+    if (!c || !all.length) { tip.style.display = 'none'; return; }
+    const k = c.dataset.k;
+    const ok = all.filter(r => (r.slots || []).includes(k)).map(r => esc(r.name));
+    const no = all.filter(r => !(r.slots || []).includes(k)).map(r => esc(r.name));
+    tip.innerHTML = `<b>${+k.slice(5, 7)}/${+k.slice(8, 10)} ${k.slice(11)}</b><div class="ok">되는 사람 ${ok.length}명: ${ok.join(', ') || '없음'}</div><div class="no">안 되는 사람 ${no.length}명: ${no.join(', ') || '없음'}</div>`;
+    tip.style.display = 'block';
+    const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8);
+    tip.style.left = Math.max(8, x) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+  };
+  R.addEventListener('pointermove', showTip);
+  R.addEventListener('pointerdown', showTip);
+  R.addEventListener('pointerleave', () => { tip.style.display = 'none'; });
+
+  const importCal = async () => {
+    const { data: { session } } = await sb.auth.getSession();
+    const tok = session?.provider_token;
+    if (!tok) return toGoogle();
+    $('#st').textContent = '캘린더 확인 중…';
+    const lo = mt.dates[0], hi = mt.dates[mt.dates.length - 1];
+    const r = await fetch('https://www.googleapis.com/calendar/v3/freebusy', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timeMin: new Date(lo + 'T00:00').toISOString(), timeMax: new Date(hi + 'T23:59:59').toISOString(), items: [{ id: 'primary' }] })
+    });
+    if (r.status === 401) return toGoogle();
+    const j = await r.json();
+    if (!r.ok) { $('#st').textContent = ''; return alert('캘린더를 불러오지 못했어요: ' + (j.error?.message || r.status)); }
+    const busy = (j.calendars?.primary?.busy || []).map(b => [new Date(b.start), new Date(b.end)]);
+    const t = await getT(), T = t ? new Set(t.slots) : null;
+    mine = new Set();
+    mt.dates.forEach(d => slots.forEach(s => {
+      const a = new Date(d + 'T' + s), b = new Date(a.getTime() + 30 * 60000);
+      if (busy.some(([x, y]) => x < b && y > a)) return;
+      if (T && !T.has(a.getDay() + '-' + s)) return;
+      mine.add(d + 'T' + s);
+    }));
+    joined = true; sync(); paint(); save();
+    $('#st').textContent = T ? '기본 시간에서 캘린더 일정을 뺐어요 ✓' : '캘린더에 일정이 없는 시간을 모두 칠했어요 ✓';
+  };
+  if (isG) $('#cal').onclick = () => { if (mine.size && !confirm('캘린더 기준으로 다시 칠하면 지금 칠해 둔 시간이 바뀌어요. 계속할까요?')) return; importCal(); };
+
   await load();
+  if (isG) {
+    const flag = sessionStorage.getItem('lp_cal'); sessionStorage.removeItem('lp_cal');
+    if (flag || !hadSaved) {
+      const { data: { session } } = await sb.auth.getSession();
+      if (session?.provider_token) importCal();
+      else if (!hadSaved && !sessionStorage.getItem('lp_try' + id)) { sessionStorage.setItem('lp_try' + id, '1'); toGoogle(); }
+      else if (!hadSaved) $('#st').textContent = '캘린더 권한이 없어서 자동으로 채우지 못했어요. "구글 캘린더에서 불러오기"를 눌러주세요.';
+    }
+  }
   timer = setInterval(() => { if (!dragging) load(); }, 8000);
 }
 
