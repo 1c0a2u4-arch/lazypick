@@ -274,7 +274,7 @@ async function viewMeeting(id) {
     const k = c.dataset.k;
     const ok = all.filter(r => (r.slots || []).includes(k)).map(r => esc(r.name));
     const no = all.filter(r => !(r.slots || []).includes(k)).map(r => esc(r.name));
-    tip.innerHTML = `<b>${+k.slice(5, 7)}/${+k.slice(8, 10)} ${k.slice(11)}</b><div class="ok">되는 사람 ${ok.length}명: ${ok.join(', ') || '없음'}</div><div class="no">안 되는 사람 ${no.length}명: ${no.join(', ') || '없음'}</div>`;
+    tip.innerHTML = (ok.length ? `<div class="ok">되는 사람: ${ok.join(', ')}</div>` : '') + (no.length ? `<div class="no">안 되는 사람: ${no.join(', ')}</div>` : '');
     tip.style.display = 'block';
     const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8);
     tip.style.left = Math.max(8, x) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
@@ -286,9 +286,18 @@ async function viewMeeting(id) {
   const tmo = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
   const importCal = async () => {
     const st = m => { $('#st').textContent = m; };
+    let tok;
+    const diag = async () => {
+      try {
+        const r = await fetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + encodeURIComponent(tok));
+        const j = await r.json();
+        if (!j.scope) return '구글 토큰 확인 실패: ' + (j.error_description || r.status);
+        return j.scope.includes('calendar.freebusy') ? '토큰과 캘린더 권한은 정상이에요. freebusy 요청만 막히는 상태예요.' : '구글 토큰에 캘린더 권한이 없어요. 로그아웃 후 다시 로그인하고, 권한 동의 화면에서 캘린더 항목을 체크해 주세요.';
+      } catch { return '구글 서버 자체에 연결이 안 돼요.'; }
+    };
     try {
       const { data: { session } } = await tmo(sb.auth.getSession(), 8000, '로그인 정보를 읽지 못했어요(8초 초과)');
-      const tok = session?.provider_token;
+      tok = session?.provider_token;
       if (!tok) return toGoogle();
       st('캘린더 확인 중…');
       const lo = mt.dates[0], hi = mt.dates[mt.dates.length - 1];
@@ -328,7 +337,9 @@ async function viewMeeting(id) {
       st((T ? '기본 시간에서 캘린더 일정을 뺐어요' : '캘린더에 일정이 없는 시간을 모두 칠했어요') + ' · ' + $('#st').textContent);
     } catch (e) {
       console.error(e);
-      st(e.name === 'AbortError' ? '구글 캘린더 응답이 없어요(15초 초과). 잠시 후 다시 눌러주세요.' : '캘린더 오류: ' + (e.message || e));
+      if (e.name === 'AbortError') return st('구글 캘린더 응답이 없어요(15초 초과). 잠시 후 다시 눌러주세요.');
+      if (tok && /fetch/i.test(e.message || '')) return st('캘린더 연결 실패 (' + e.message + '): ' + await diag() + ' 광고 차단 확장 프로그램·VPN을 끄거나 시크릿 창에서도 시도해 보세요.');
+      st('캘린더 오류: ' + (e.message || e));
     }
   };
   if (isG) $('#cal').onclick = () => { if (mine.size && !confirm('캘린더 기준으로 다시 칠하면 지금 칠해 둔 시간이 바뀌어요. 계속할까요?')) return; importCal(); };
