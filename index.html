@@ -301,16 +301,11 @@ async function viewMeeting(id) {
       if (!tok) return toGoogle();
       st('캘린더 확인 중…');
       const lo = mt.dates[0], hi = mt.dates[mt.dates.length - 1];
-      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 15000);
-      let r;
-      try {
-        r = await fetch('https://www.googleapis.com/calendar/v3/freebusy', {
-          method: 'POST', signal: ctl.signal,
-          headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ timeMin: new Date(lo + 'T00:00').toISOString(), timeMax: new Date(hi + 'T23:59:59').toISOString(), items: [{ id: 'primary' }] })
-        });
-      } finally { clearTimeout(to); }
-      const j = await r.json().catch(() => ({}));
+      const { data: out, error: fe } = await tmo(sb.functions.invoke('freebusy', {
+        body: { token: tok, timeMin: new Date(lo + 'T00:00').toISOString(), timeMax: new Date(hi + 'T23:59:59').toISOString() }
+      }), 20000, '서버 함수 응답이 없어요(20초 초과)');
+      if (fe) throw new Error('서버 함수 호출 실패 (' + (fe.message || fe) + '). Supabase에 freebusy 함수를 배포했는지, JWT 검증을 껐는지 확인해 주세요.');
+      const r = { status: out.status, ok: out.status >= 200 && out.status < 300 }, j = out.body || {};
       if (r.status === 401) {
         if (sessionStorage.getItem('lp_re')) return st('구글 인증이 계속 실패해요. 로그아웃한 뒤 구글로 다시 로그인해 주세요.');
         sessionStorage.setItem('lp_re', '1');
@@ -338,7 +333,6 @@ async function viewMeeting(id) {
     } catch (e) {
       console.error(e);
       if (e.name === 'AbortError') return st('구글 캘린더 응답이 없어요(15초 초과). 잠시 후 다시 눌러주세요.');
-      if (tok && /fetch/i.test(e.message || '')) return st('캘린더 연결 실패 (' + e.message + '): ' + await diag() + ' 광고 차단 확장 프로그램·VPN을 끄거나 시크릿 창에서도 시도해 보세요.');
       st('캘린더 오류: ' + (e.message || e));
     }
   };
